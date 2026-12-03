@@ -109,10 +109,32 @@ python scripts/analyze.py     tests/fixtures/draft_bad.md tests/fixtures/draft_p
 python scripts/verify.py      tests/fixtures/draft_bad.md tests/fixtures/draft_polished.md  # 通过，退出码 0
 python scripts/verify.py      tests/fixtures/draft_bad.md tests/fixtures/draft_tampered.md  # 失败，退出码 1
 python scripts/diff_report.py tests/fixtures/draft_bad.md tests/fixtures/draft_polished.md  # 逐句对照表
-python -m unittest discover -s tests -v                                                     # 30 项断言
+python -m unittest discover -s tests -v                                                     # 35 项断言
 ```
 
 无网络依赖、无第三方包（纯标准库，Python 3.9+）。
+
+### 平台评测入口：`/input` → `/app/output/result.json`
+
+```bash
+python scripts/run_case.py --input /input --out /app/output --work /app/work
+```
+
+`result.json` 字段字典：
+
+| 字段 | 类型 | 谁填 | 含义 |
+| --- | --- | --- | --- |
+| `case_id` | str | 脚本 | 从 `/input/case.json` 原样复制 |
+| `status` | str | 脚本 | `ok` / `partial` / `failed`（保真不过即 `partial`） |
+| `polished_text` | str | 脚本 | 润色全文；数值、引用、对冲词零漂移 |
+| `change_records` | list | 脚本 | `[{no, type, before, after, reason, fidelity}]` 逐句可审 |
+| `pending_advice` | list | 脚本 | 只给了改写指令、判不出替换词的条目，交模型处理 |
+| `terminology` | list | 脚本 | 缩写、中英对照、**同义漂移**（同一概念多种写法） |
+| `fidelity` | dict | 脚本 | 保真校验：F/W 级条数、数值与引用计数、词数比 |
+| `issues_before` | dict | 脚本 | 诊断分与问题数（改前/改后） |
+| `uncertainty` | list | 脚本 | 保真失败原因、无可用规则、契约字段缺料 |
+| `field_provenance` | dict | 脚本 | `script_filled` / `needs_model` |
+| `<output_contract 的键>` | 任意 | 脚本 | 键名原样照抄，按别名表映射，映射不上如实记 `needs_model` |
 
 ## 六、局限
 
@@ -133,10 +155,12 @@ paper-polish/
 ├── assets/
 │   └── glossary_zh.csv      术语表示例（--glossary 用）
 ├── scripts/
+│   ├── run_case.py          平台入口：/input → /app/output/result.json（约 300 行）
+│   ├── auto_draft.py        规则库初稿：字面替换 + 安全删除 + 建议清单
 │   ├── analyze.py           八类问题诊断 + 语言分（约 290 行）
 │   ├── verify.py            八维保真校验（约 260 行）
 │   └── diff_report.py       逐句对照 + 修改理由表（约 240 行）
 └── tests/
-    ├── test_polish.py       30 项断言
+    ├── test_polish.py       35 项断言
     └── fixtures/            draft_bad · draft_polished · draft_tampered
 ```
