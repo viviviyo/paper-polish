@@ -1,6 +1,6 @@
 ---
 name: paper-polish
-description: 学术语言润色，含"改完必须验证事实没变"的保真校验。当用户要润色论文段落/摘要/审稿回复、把中式英语改地道、压缩冗长表述、或要求润色"不能改数字和结论"时使用。触发词：润色、改写论文、学术英语、中式英语、proofread、polish、abstract 改写、赛题 06。
+description: 学术语言润色，含"改完必须验证事实没变"的保真校验。当用户要润色论文段落/摘要/审稿回复、把中式英语改地道、压缩冗长表述、或要求润色"不能改数字和结论"时使用。触发词：润色、改写论文、学术英语、中式英语、proofread、polish、abstract 改写、赛题 02。
 ---
 
 # paper-polish · 学术语言润色（带保真校验）
@@ -24,14 +24,28 @@ python scripts/analyze.py draft.md
 
 # 2. 改写（模型按 SKILL 里的改写协议执行，写入 draft_polished.md）
 
-# 3. 保真校验：数字 / 引用 / 术语 / 否定 / 长度
+# 3. 保真校验：数字 / 引用 / 术语 / 否定 / 断言强度
 python scripts/verify.py draft.md draft_polished.md
 
-# 4. 复诊：确认问题数下降且没有引入新问题
+# 4. 逐句对照：生成「改了什么、为什么改、有没有动事实」的可审报告
+python scripts/diff_report.py draft.md draft_polished.md --out report.md
+
+# 5. 复诊：确认问题数下降且没有引入新问题
 python scripts/analyze.py draft_polished.md
 ```
 
-第 3 步退出码非 0 就**不许交付**，必须回改。
+第 3 步退出码非 0 就**不许交付**，必须回改。第 4 步的报告是交付物的一部分——
+作者要审的不是"读起来顺不顺"，而是"这句为什么动、数字和限定条件还在不在"。
+
+## 交付什么
+
+| 文件 | 作用 |
+| --- | --- |
+| `draft_polished.md` | 润色稿 |
+| `report.md`（diff_report 生成） | 逐句对照表：原文 / 改后 / 改动类型 / 理由 / 保真状态 |
+| 终端输出（analyze + verify） | 语言分前后对比 + 保真校验结论 |
+
+只有润色稿、没有对照表，等于让作者拿改后稿跟自己记忆比对——改得越多越查不出问题。
 
 ## 诊断的八类问题（中英双语规则库）
 
@@ -65,6 +79,51 @@ python scripts/analyze.py draft_polished.md
 → 润色后：169 字，问题 0 处，语言分 100/100，数值 5→5 一致，保真校验通过
 ```
 
+## 保真校验查什么（`verify.py`）
+
+| 代号 | 检查项 | 判级 | 为什么是这个级别 |
+| --- | --- | --- | --- |
+| F1 | 数值与**单位绑定**（`12.6 percentage points` ≠ `12.6%`） | F | 差 100 倍，且改写时最常见 |
+| F2 | 引用标记一一对应 | F | 引用丢失会被审稿人当成编造 |
+| F3 | 缩写 / 专名不得消失 | F | `SNAP` 变成 the system，全文就无法追溯 |
+| F4 | 否定词不得减少 | F | `not` 掉一个，结论直接反向 |
+| F5 | 长度比（英文 0.6–1.15，中文 0.5–1.15） | W | 暴涨=加内容，暴跌=删限定 |
+| F6 | 对冲减少 **且** 强断言增加 | F（仅同时成立时） | 只压对冲是正常润色，不能误伤 |
+| F7 | 缩写首现处无全称 | W | 学术规范问题，属风格不拦交付 |
+| F8 | 术语表内标准译名被换成变体 | F（需 `--glossary`） | 同一概念两种译名，读者会以为是两个东西 |
+
+两个容易踩的实现细节，都写进了回归测试：
+
+- **`percent` 会前缀匹配掉 `percentage`**，早期版本把 "12.6 percentage points" 归一化成 "12.6%"，
+  于是「百分点被改成百分比」这种 100 倍错误恰好被放过。现在正则咬词边界，单位单独归一。
+- **`[3]` 里的 3 不是数据。** 归一化前先摘掉引用标记，否则润色把两句引用合并成一句，
+  就会凭空多出一个"新增数值"。
+
+## 一个真的被拦下来的例子
+
+`tests/fixtures/draft_tampered.md` 是故意做坏的润色稿：把 `12.6 percentage points` 写成 `12.6%`、
+把 `0.63→0.81` 写成 `0.63→0.82`、把 `[2], [3]` 整段吞掉、把 "at a measurable cost in recall"
+改成 "with no cost in recall"。读起来比原稿更顺、更自信，但四处事实全错。
+
+```bash
+$ python scripts/verify.py tests/fixtures/draft_bad.md tests/fixtures/draft_tampered.md
+✗ 保真校验：F 级 6 项，W 级 3 项
+  词数 229 → 147（64%）｜ 数值 7 → 7 ｜ 引用 2 → 0 ｜ 对冲 5→0
+  [F] F1 数值 `0.81` 消失（原 1 次）
+  [F] F1 数值 `12.6pct-pt` 消失（原 1 次）
+  [F] F1 数值 `0.82` 是新增的（润色稿 1 次，原文 0 次）
+  [F] F1 数值 `12.6%` 是新增的（润色稿 1 次，原文 0 次）
+  [F] F2 引用 `[2]` 丢失
+  [F] F2 引用 `[3]` 丢失
+  [W] F4 否定词由 0 个增到 2 个，确认新增的否定不是新结论
+  → 数值/引用/术语/断言有漂移，必须回改
+```
+
+注意「数值 7 → 7」这行：总数没变，但**是哪几个数字变了**。只看计数会以为没问题，
+必须看 F1 的逐项差异——这也是 diff_report 存在的原因。
+
+这就是本 Skill 的核心论点：**读起来更好的稿子，可能事实更错。** 所以保真校验不能靠人眼抽查。
+
 ## 改写协议（给模型）
 
 1. **只改诊断出来的位置 + 明显语法错误。** 不要整段重写，不要换句式炫技。
@@ -79,16 +138,18 @@ python scripts/analyze.py draft_polished.md
 
 | | 说明 |
 | --- | --- |
-| 输入 | `.md` / `.txt` 纯文本段落（从 Word/PDF 里粘出来即可） |
-| 输出 | 诊断报告（终端 / `--json`）；保真校验报告；改写稿由模型写入新文件 |
+| 输入 | `.md` / `.txt` 纯文本段落（从 Word/PDF 里粘出来即可）；术语表可选（CSV：`标准译名,变体1,变体2`） |
+| 输出 | 诊断报告（终端 / `--json`）；保真校验报告；**逐句对照 Markdown**；改写稿由模型写入新文件 |
 | 不做 | 不改 LaTeX 命令结构（`\cite{}` 会被当普通文本），不做翻译，不做查重 |
 
 ## 自测
 
 ```bash
-python -m unittest discover -s tests -v                                                    # 19 项
+python -m unittest discover -s tests -v                                                    # 30 项
 python scripts/analyze.py tests/fixtures/draft_bad.md tests/fixtures/draft_polished.md   # 英文前后对比
 python scripts/verify.py  tests/fixtures/draft_bad.md tests/fixtures/draft_polished.md   # 应通过
+python scripts/verify.py  tests/fixtures/draft_bad.md tests/fixtures/draft_tampered.md   # 应失败（4 类事实错误）
+python scripts/diff_report.py tests/fixtures/draft_bad.md tests/fixtures/draft_polished.md
 python scripts/analyze.py tests/zh_draft.md tests/zh_polished.md                          # 中文前后对比
 python scripts/verify.py  tests/zh_draft.md tests/zh_polished.md                          # 应通过
 ```
@@ -97,7 +158,11 @@ python scripts/verify.py  tests/zh_draft.md tests/zh_polished.md                
 
 - 中文规则库是**规则型**的，覆盖「套话 / 动词虚化 / 模糊量化 / 被动 / 长句」这些可枚举的毛病；
   搭配不当、逻辑跳跃这类需要理解的判断仍然抓不到，得靠人读。
-- `verify.py` 只保证**可机械校验**的保真（数字/引用/术语/否定/长度），不承诺语义等价——语义是否走样仍需人读一遍。
-- 术语识别依赖大小写（缩写、驼峰），全小写术语（`transformer`）不做术语保真检查。
+- `verify.py` 只保证**可机械校验**的保真（数字/引用/术语/否定/断言强度），不承诺语义等价——语义是否走样仍需人读一遍。
+- 术语识别依赖大小写（缩写、驼峰），全小写术语（`transformer`）不做术语保真检查；中文术语统一只能靠
+  `--glossary` 喂术语表，脚本不猜同义词。
 - 被动语态检测是正则近似，`is shown in Fig. 3` 这种合理的被动也会被计入，属提示不属错误。
 - 中文做不了「重复词」检测（没有分词，n-gram 误报率太高），这一项对中文直接跳过。
+- `diff_report.py` 的句子对齐在**整段重写**时会退化成「多删多增」：它宁可标出一堆"删句/新增"让人核，
+  也不假装自己看懂了改写。这种情况建议按段落重跑一次，段落内对齐更准。
+- F7 只查缩写首现，不管全称是否规范；通用缩写（PDF / AI / JSON 等）在白名单里直接跳过，否则告警会被噪声淹没。

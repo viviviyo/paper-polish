@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import analyze  # noqa: E402
+import diff_report  # noqa: E402
 import verify  # noqa: E402
 
 FX = Path(__file__).parent / "fixtures"
@@ -138,6 +139,82 @@ class T3Chinese(unittest.TestCase):
     def test_chinese_vague_quantifier_ignored_with_number(self):
         rep = analyze.diagnose("F1 值显著提升了 12.4 个百分点。")
         self.assertNotIn("V", rep["by_category"])
+
+
+class T4FidelityGuards(unittest.TestCase):
+    """后加的四道闸：单位绑定、引用里的数字、断言强度、术语表。"""
+
+    def test_percent_points_are_not_percent(self):
+        # 回归：`percent` 会前缀匹配掉 `percentage`，导致 12.6 个百分点 → 12.6% 被放过。
+        # 这两者差 100 倍，是本 Skill 存在的主要理由之一。
+        src = "The method reduces unsupported claims by 12.6 percentage points."
+        dst = "The method reduces unsupported claims by 12.6%."
+        rep = verify.verify(src, dst)
+        self.assertFalse(rep["passed"])
+        self.assertTrue(any(i["code"] == "F1" for i in rep["issues"]))
+
+    def test_citation_digits_are_not_numbers(self):
+        # `[3]` 里的 3 不是样本量；否则合并两句引用就会凭空多出一个数值
+        rep = verify.verify("We follow [2], [3].", "We follow [2] and [3].")
+        self.assertTrue(rep["passed"], rep["issues"])
+
+    def test_hedge_to_assertion_caught(self):
+        src = "The check may possibly reduce unsupported claims, but it could hurt recall."
+        dst = "The check demonstrably confirms that it reduces unsupported claims."
+        rep = verify.verify(src, dst)
+        self.assertFalse(rep["passed"])
+        self.assertTrue(any(i["code"] == "F6" for i in rep["issues"]))
+
+    def test_plain_hedge_compression_allowed(self):
+        # may possibly → may 属正常压缩，不该判 F 级
+        rep = verify.verify("This may possibly fail on long pages.",
+                            "This may fail on long pages.")
+        self.assertTrue(rep["passed"], rep["issues"])
+
+    def test_acronym_without_definition_warns(self):
+        rep = verify.verify("We build a system.", "We build TARS, a parser.")
+        self.assertTrue(rep["passed"])          # 风格问题不拦提交
+        self.assertTrue(any(i["code"] == "F7" for i in rep["issues"]))
+
+    def test_glossary_variant_swap_caught(self):
+        g = [("数据集", ["语料库"])]
+        rep = verify.verify("我们在数据集上比较了 4 种策略。", "我们在语料库上比较了 4 种策略。", g)
+        self.assertFalse(rep["passed"])
+        self.assertTrue(any(i["code"] == "F8" for i in rep["issues"]))
+
+    def test_tampered_fixture_blocked(self):
+        tampered = (FX / "draft_tampered.md").read_text(encoding="utf-8")
+        rep = verify.verify(BAD, tampered)
+        self.assertFalse(rep["passed"])
+        codes = {i["code"] for i in rep["issues"] if i["level"] == "F"}
+        self.assertIn("F1", codes)      # 12.6 个百分点 → 12.6%
+        self.assertIn("F2", codes)      # [2], [3] 被吞掉
+
+
+class T5DiffReport(unittest.TestCase):
+    def test_every_change_has_a_reason(self):
+        rows = diff_report.build(BAD, GOOD)
+        mods = [r for r in rows if r["kind"] == "mod"]
+        self.assertGreaterEqual(len(mods), 3)
+        for r in mods:
+            self.assertTrue(r["type"])
+            self.assertTrue(r["why"])
+            self.assertIn(r["fidelity"][0], "✓↔✗")
+
+    def test_unchanged_sentences_are_kept_quiet(self):
+        rows = diff_report.build("A. B.", "A. B.")
+        self.assertEqual([r["kind"] for r in rows], ["keep", "keep"])
+
+    def test_tampered_pair_marked_failed(self):
+        tampered = (FX / "draft_tampered.md").read_text(encoding="utf-8")
+        rows = diff_report.build(BAD, tampered)
+        self.assertTrue(any(r["kind"] == "mod" and not r["ok"] for r in rows))
+
+    def test_markdown_has_tables(self):
+        md = diff_report.render(diff_report.build(BAD, GOOD), BAD, GOOD)
+        self.assertIn("## 逐句对照", md)
+        self.assertIn("改动理由分布", md)
+        self.assertIn("保真", md)
 
 
 if __name__ == "__main__":

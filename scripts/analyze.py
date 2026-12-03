@@ -125,6 +125,8 @@ NUM_NEAR = re.compile(r"\d+(?:[.,]\d+)*\s*(?:%|percent|papers|samples|cases|time
 PASSIVE = re.compile(r"\b(?:is|are|was|were|be|been|being)\s+(?:\w+ed|done|made|shown|found|given)\b", re.I)
 CITATION = re.compile(r"\[\d+(?:[,\-–]\s*\d+)*\]|\([A-Z][A-Za-z\-]+(?:\s+et\s+al\.?)?,\s*\d{4}\)")
 WORD = re.compile(r"[A-Za-z][A-Za-z'\-]*")
+# 长度统计专用：数字整 token 计一个词。规则匹配仍用 WORD（重复词只认实词）。
+LEN_TOK = re.compile(r"[A-Za-z][A-Za-z'\-]*|\d+(?:[.,]\d+)*")
 CJK = re.compile(r"[\u4e00-\u9fff]")
 # 中文句末标点后通常不空格，所以不能只按 "\s+" 切
 SENT_SPLIT = re.compile(r"(?<=[。！？])|(?<=[.!?])\s+")
@@ -135,8 +137,13 @@ can could may might will would shall should do does did have has had also such m
 
 
 def n_units(text: str) -> int:
-    """度量单位：汉字按字、英文按词。中文若按词数算会恒为 0。"""
-    return len(CJK.findall(text)) + len(WORD.findall(text))
+    """度量单位：汉字按字、英文按词。中文若按词数算会恒为 0。
+
+    数字按**整个 token** 计（`1,204` 是 1 个词，不是 3 个字符），这一点必须与
+    verify.py 完全一致，否则两个脚本对同一份稿子给出 209 和 229 两个长度，
+    提交说明里就自相矛盾了。
+    """
+    return len(CJK.findall(text)) + len(LEN_TOK.findall(text))
 
 
 def sentences(text: str) -> list[tuple[int, str]]:
