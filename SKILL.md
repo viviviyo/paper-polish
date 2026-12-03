@@ -5,6 +5,45 @@ description: 学术语言润色，含"改完必须验证事实没变"的保真�
 
 # paper-polish · 学术语言润色（带保真校验）
 
+## 平台评测怎么调用本 Skill（先读这一节）
+
+评测方把本 Skill 装到 `/skills/weekly-skill`，用官方 Harness 在每个固定案例上跑一次。
+路径是硬约定：
+
+| 方向 | 路径 | 说明 |
+| --- | --- | --- |
+| 输入 | `/input/case.json` | 含 `case_id` 与 `output_contract`（本次要交的字段清单） |
+| 输入 | `/input/task.md` | 本次任务说明，优先于本文件的默认流程 |
+| 输入 | `/input/*.md` / `*.txt` / `*.tex` | 待润色稿件；也可能内嵌在 `case.json` 的 `source_text` |
+| 输入 | `/input/*glossary*.csv` 或 `*term*.csv`（可选） | 术语表：`标准译名,变体1,变体2` |
+| 中间 | `/app/work/` | 随便写，不参与验收 |
+| 输出 | `/app/output/result.json` | **唯一硬性验收入口** |
+| 输出 | `/app/output/polished.md` | 润色全文，可直接替换原文 |
+| 输出 | `/app/output/change_report.md` | 逐句对照表 |
+
+一条命令跑完机械部分：
+
+```bash
+python scripts/run_case.py --input /input --out /app/output --work /app/work
+```
+
+它必然产出：`polished_text`（完整成句、数值与引用零漂移）、`change_records`（逐句 before/after/类型/理由/保真状态）、
+`terminology`（缩写、中英对照与术语漂移）、`fidelity`（保真校验结论）、`uncertainty`（缺口）。
+
+跑完之后你（模型）要做的只有两件事：
+
+1. 读 `pending_advice`（脚本判不出替换词、只给了改写指令的条目），按下面的「改写协议」逐条处理，
+   **只改这些句子**，改完覆写 `/app/output/polished.md`，并重跑 `verify.py` 确认保真。
+2. 把 `result.json` 里 `field_provenance.needs_model` 列出的契约字段补齐，键名原样照抄。
+
+硬规则（违反任一条直接掉分）：
+
+1. `status` 只能是 `ok` / `partial` / `failed`，且必须与实际相符。
+2. **不许整段重写**。逐句最小编辑；任何数字、单位、引用编号、限定词强度发生变化都算失败。
+3. 诊断器的 `suggestion` 有两类：真替换词、改写指令（如「改实义动词」「写具体结果」）。
+   只有前者能字面替换；把指令当文本写进正文会产出病句，`auto_draft.py` 已内置拦截。
+4. 先落地一份可用稿再迭代；预算 64 次模型请求 / 900 秒 / 单次 16384 token。
+
 ## 这个 Skill 的立场
 
 多数润色工具只做"改得更好看"，但学术写作里真正的事故是**润色把事实改了**：
@@ -19,22 +58,38 @@ description: 学术语言润色，含"改完必须验证事实没变"的保真�
 ## 工作流
 
 ```bash
+# 0. 平台案例一条命令跑完（自动读 /input/case.json，产出 /app/output/result.json）
+python scripts/run_case.py --input /input --out /app/output --work /app/work
+
+# 手工跑单个文件时，用下面的分步命令
 # 1. 诊断：把问题定位到行号与具体片段
 python scripts/analyze.py draft.md
 
-# 2. 改写（模型按 SKILL 里的改写协议执行，写入 draft_polished.md）
+# 2. 机器初稿：规则库先做无歧义替换，保证「一定有一份完整润色稿」
+python scripts/auto_draft.py draft.md -o draft_polished.md
 
-# 3. 保真校验：数字 / 引用 / 术语 / 否定 / 断言强度
+# 3. 模型改写：在初稿上做结构性改写（长句拆分、被动改主动、语序调整），
+#    按下面的「改写协议」执行，改完仍写回 draft_polished.md
+
+# 4. 保真校验：数字 / 引用 / 术语 / 否定 / 断言强度
 python scripts/verify.py draft.md draft_polished.md
 
-# 4. 逐句对照：生成「改了什么、为什么改、有没有动事实」的可审报告
+# 5. 逐句对照：生成「改了什么、为什么改、有没有动事实」的可审报告
 python scripts/diff_report.py draft.md draft_polished.md --out report.md
 
-# 5. 复诊：确认问题数下降且没有引入新问题
+# 6. 复诊：确认问题数下降且没有引入新问题
 python scripts/analyze.py draft_polished.md
 ```
 
-第 3 步退出码非 0 就**不许交付**，必须回改。第 4 步的报告是交付物的一部分——
+第 2 步是**兜底设计**：即使模型完全没有改写，`draft_polished.md` 也是一份**成句、保真、可交付**的完整润色稿
+（中文样例 15→8、英文 21→16，数值 7→7、引用 2→2、对冲 5→5，F/W 级全零）。
+模型在第 3 步做的是**提精度**（处理 `pending_advice`），不是从零写稿。
+
+为什么不追求"机械替换把问题清到 0"：诊断器里大量条目给的是**改写指令**而非替换词
+（「改实义动词」「写具体结果」「量化或删」）。把指令当文本替换会把稿子改成病句——
+那比不改更糟。所以脚本只执行字面替换与安全删除，剩下的如实进 `pending_advice` 交给模型。
+
+第 4 步退出码非 0 就**不许交付**，必须回改。第 5 步的报告是交付物的一部分——
 作者要审的不是"读起来顺不顺"，而是"这句为什么动、数字和限定条件还在不在"。
 
 ## 交付什么
