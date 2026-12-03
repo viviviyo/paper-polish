@@ -24,6 +24,7 @@ description: 学术语言润色，含"改完必须验证事实没变"的保真�
 一条命令跑完机械部分：
 
 ```bash
+cd /skills/weekly-skill        # Skill 安装位置；路径不对就用 find / -name run_case.py 定位
 python scripts/run_case.py --input /input --out /app/output --work /app/work
 ```
 
