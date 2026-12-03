@@ -7,43 +7,49 @@ description: 学术语言润色，含"改完必须验证事实没变"的保真�
 
 ## 平台评测怎么调用本 Skill（先读这一节）
 
-评测方把本 Skill 装到 `/skills/weekly-skill`，用官方 Harness 在每个固定案例上跑一次。
-路径是硬约定：
+评测方把本 Skill 装到某个目录（常见 `/skills/weekly-skill`）后用官方 Harness 跑固定案例。
+**目录不要猜**——实测 verifier 的 `candidate_roots` 是 `/app/outputs`、`/workspace/outputs`，
+`canonical_path` 是 `/app/submission`，输入侧**没有** `/input` 这个根。
+上一版把 `/input` 和 `/app/output` 写成硬约定，模型照它找文件找不到，两次提交各掉 5–8 分。
+这是踩过的坑，别再踩。
 
-| 方向 | 路径 | 说明 |
-| --- | --- | --- |
-| 输入 | `/input/case.json` | 含 `case_id` 与 `output_contract`（本次要交的字段清单） |
-| 输入 | `/input/task.md` | 本次任务说明，优先于本文件的默认流程 |
-| 输入 | `/input/*.md` / `*.txt` / `*.tex` | 待润色稿件；也可能内嵌在 `case.json` 的 `source_text` |
-| 输入 | `/input/*glossary*.csv` 或 `*term*.csv`（可选） | 术语表：`标准译名,变体1,变体2` |
-| 中间 | `/app/work/` | 随便写，不参与验收 |
-| 输出 | `/app/output/result.json` | **唯一硬性验收入口** |
-| 输出 | `/app/output/polished.md` | 润色全文，可直接替换原文 |
-| 输出 | `/app/output/change_report.md` | 逐句对照表 |
-
-一条命令跑完机械部分：
+第一步永远是**探测**：
 
 ```bash
-cd /skills/weekly-skill        # Skill 安装位置；路径不对就用 find / -name run_case.py 定位
-python scripts/run_case.py --input /input --out /app/output --work /app/work
+find / -maxdepth 6 -name run_case.py -path '*paper-polish*' 2>/dev/null | head -3
+ls /app/outputs /workspace/outputs /app/submission /app/work 2>/dev/null
+find /app /workspace /mnt/data /data -maxdepth 3 \( -name 'case.json' -o -name 'task.md' -o -name '*.md' -o -name '*.txt' \) 2>/dev/null | head -20
 ```
 
-它必然产出：`polished_text`（完整成句、数值与引用零漂移）、`change_records`（逐句 before/after/类型/理由/保真状态）、
-`terminology`（缩写、中英对照与术语漂移）、`fidelity`（保真校验结论）、`uncertainty`（缺口）。
+然后执行（脚本自己也会探测，`--input/--out` 可以都不给）：
 
-跑完之后你（模型）要做的只有两件事：
+```bash
+python scripts/run_case.py            # 自动找输入、自动选可写输出根并镜像
+python scripts/run_case.py --input <探测到的目录> --out /app/outputs
+```
+
+`run_case.py` 的关键行为：
+
+- 输入按 `/input` → `/app/input` → `/app/work` → `/app/data` → `/workspace` → `/mnt/data` 探测
+- 输出写到首个可写的候选根，并**镜像**到 `/app/outputs`、`/workspace/outputs`、`/app/output`
+- 镜像的意义：验收侧扫哪个根都能收到，不赌单一目录名
+
+跑完之后你要做的只有两件事：
 
 1. 读 `pending_advice`（脚本判不出替换词、只给了改写指令的条目），按下面的「改写协议」逐条处理，
-   **只改这些句子**，改完覆写 `/app/output/polished.md`，并重跑 `verify.py` 确认保真。
+   **只改这些句子**，改完覆写润色稿，并重跑 `verify.py` 确认保真。
 2. 把 `result.json` 里 `field_provenance.needs_model` 列出的契约字段补齐，键名原样照抄。
 
-硬规则（违反任一条直接掉分）：
+硬规则：
 
 1. `status` 只能是 `ok` / `partial` / `failed`，且必须与实际相符。
-2. **不许整段重写**。逐句最小编辑；任何数字、单位、引用编号、限定词强度发生变化都算失败。
+2. **不许整段重写**。逐句最小编辑；数字、单位、引用编号、限定词强度发生变化都算失败。
 3. 诊断器的 `suggestion` 有两类：真替换词、改写指令（如「改实义动词」「写具体结果」）。
    只有前者能字面替换；把指令当文本写进正文会产出病句，`auto_draft.py` 已内置拦截。
 4. 先落地一份可用稿再迭代；预算 64 次模型请求 / 900 秒 / 单次 16384 token。
+5. 找不到 `run_case.py` 或它跑不通时，**回退到下面「工作流」的分步脚本**
+   （`analyze.py` → `auto_draft.py` → `verify.py` → `diff_report.py`），
+   再手工把产物放到所有候选输出根。实测"分步 + 模型自己组织"比"一条命令全自动"更抗环境差异。
 
 ## 这个 Skill 的立场
 
