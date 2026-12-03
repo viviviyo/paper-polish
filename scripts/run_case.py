@@ -317,13 +317,46 @@ def run(indir: Path, outdir: Path, workdir: Path) -> dict:
     return result
 
 
+def _pick_input(preferred: Path) -> Path:
+    """题面规定输入是 /input，但环境可能改挂载；首选不存在时按顺序探一圈。"""
+    if preferred.is_dir():
+        return preferred
+    for cand in ("/app/input", "/app/work", "/app/data", "/workspace", "/mnt/data", "/data"):
+        d = Path(cand)
+        if d.is_dir() and (any(d.glob("*.json")) or any(d.glob("*.md"))):
+            return d
+    return preferred
+
+
+def _pick_output(preferred: Path) -> Path:
+    """题面规定输出是 /app/output；不可写时退到候选根，保证一定有一份落地。"""
+    try:
+        preferred.mkdir(parents=True, exist_ok=True)
+        (preferred / ".w").write_text("1", encoding="utf-8")
+        (preferred / ".w").unlink()
+        return preferred
+    except OSError:
+        pass
+    for cand in ("/app/outputs", "/workspace/outputs", "/app/work"):
+        d = Path(cand)
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            return d
+        except OSError:
+            continue
+    return preferred
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="平台评测入口：/input → /app/output/result.json")
-    ap.add_argument("--input", default="/input")
-    ap.add_argument("--out", default="/app/output")
+    ap.add_argument("--input", default=None, help="默认 /input，不存在时自动探测")
+    ap.add_argument("--out", default=None, help="默认 /app/output，不可写时自动降级")
     ap.add_argument("--work", default="/app/work")
     a = ap.parse_args(argv)
-    res = run(Path(a.input), Path(a.out), Path(a.work))
+    indir = Path(a.input) if a.input else _pick_input(Path("/input"))
+    outdir = Path(a.out) if a.out else _pick_output(Path("/app/output"))
+    res = run(indir, outdir, Path(a.work))
+    print(f"  输入 {indir}  →  输出 {outdir}")
     print(f"✓ result.json  status={res['status']}  case_id={res['case_id']}  "
           f"修改记录 {len(res['change_records'])} 条")
     print(f"  {res.get('summary', '')}")

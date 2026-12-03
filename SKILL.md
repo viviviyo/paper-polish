@@ -7,32 +7,38 @@ description: 学术语言润色，含"改完必须验证事实没变"的保真�
 
 ## 平台评测怎么调用本 Skill（先读这一节）
 
-评测方把本 Skill 装到某个目录（常见 `/skills/weekly-skill`）后用官方 Harness 跑固定案例。
-**目录不要猜**——实测 verifier 的 `candidate_roots` 是 `/app/outputs`、`/workspace/outputs`，
-`canonical_path` 是 `/app/submission`，输入侧**没有** `/input` 这个根。
-上一版把 `/input` 和 `/app/output` 写成硬约定，模型照它找文件找不到，两次提交各掉 5–8 分。
-这是踩过的坑，别再踩。
+**以官方题面的 Runtime contract 为准**，原文（`task.md` 末节）写的是：
 
-第一步永远是**探测**：
+> The evaluator installs the actual Skill under **`/skills/weekly-skill`**, then runs official
+> DeepSeek Harness on each fixed original case.
+> At execution time original input is **`/input/case.json`** and task.md.
+> Work under `/app/work`; final actual results and editable artifacts belong under
+> **`/app/output`**, including result.json with all original output_contract fields and case_id.
+
+所以默认路径就是 `/input/case.json` → `/app/output/result.json`。**别把两个目录混了：**
+
+| 路径 | 是什么 |
+| --- | --- |
+| `/app/output`（单数） | Skill **运行时**写结果的地方，题面明文规定 |
+| `/app/outputs`、`/workspace/outputs`（复数） | verifier 收集**提交包**时的 ingress 根目录（`candidate_roots`），与运行时输出无关 |
+
+真实环境可能改挂载，所以脚本第一步先探测、探不到再退回题面路径——**顺序是「先按契约、再兜底」，不是「不信任契约」**：
 
 ```bash
 find / -maxdepth 6 -name run_case.py -path '*paper-polish*' 2>/dev/null | head -3
-ls /app/outputs /workspace/outputs /app/submission /app/work 2>/dev/null
-find /app /workspace /mnt/data /data -maxdepth 3 \( -name 'case.json' -o -name 'task.md' -o -name '*.md' -o -name '*.txt' \) 2>/dev/null | head -20
-```
-
-然后执行（脚本自己也会探测，`--input/--out` 可以都不给）：
-
-```bash
-python scripts/run_case.py            # 自动找输入、自动选可写输出根并镜像
-python scripts/run_case.py --input <探测到的目录> --out /app/outputs
+python scripts/run_case.py            # 不给参数：默认 /input → /app/output，失败才探测/降级
+python scripts/run_case.py --input <探测到的目录> --out <可写目录>
 ```
 
 `run_case.py` 的关键行为：
 
-- 输入按 `/input` → `/app/input` → `/app/work` → `/app/data` → `/workspace` → `/mnt/data` 探测
-- 输出写到首个可写的候选根，并**镜像**到 `/app/outputs`、`/workspace/outputs`、`/app/output`
-- 镜像的意义：验收侧扫哪个根都能收到，不赌单一目录名
+- 输入：默认 `/input`；不存在时按 `/app/input` → `/app/work` → `/app/data` → `/workspace` → `/mnt/data` → `/data` 探一圈
+- 输出：默认 `/app/output`；不可写时降级到 `/app/outputs` → `/workspace/outputs` → `/app/work`
+- 无论走哪条路，都会打印实际用的输入/输出目录，便于事后核对
+
+⚠️ **归因提醒**：本题是 LLM judge 按 rubric 打等级（`challenge.json` 里 `scoring.strategy =
+llm_judge_topic_markdown`），同一份作品跑三次给 69 / 74 / 78 都属正常波动。单次分数变化**不能**
+用来断定某次改动的好坏，除非有多次重复对照。
 
 跑完之后你要做的只有两件事：
 
@@ -49,7 +55,7 @@ python scripts/run_case.py --input <探测到的目录> --out /app/outputs
 4. 先落地一份可用稿再迭代；预算 64 次模型请求 / 900 秒 / 单次 16384 token。
 5. 找不到 `run_case.py` 或它跑不通时，**回退到下面「工作流」的分步脚本**
    （`analyze.py` → `auto_draft.py` → `verify.py` → `diff_report.py`），
-   再手工把产物放到所有候选输出根。实测"分步 + 模型自己组织"比"一条命令全自动"更抗环境差异。
+   再手工把产物放到输出目录。分步脚本每一步都能单独验证，环境有差异时比"一条命令跑到底"更容易定位问题。
 
 ## 这个 Skill 的立场
 
