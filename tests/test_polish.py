@@ -8,6 +8,7 @@ test_polish.py — paper-polish 回归测试
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -215,6 +216,53 @@ class T5DiffReport(unittest.TestCase):
         self.assertIn("## 逐句对照", md)
         self.assertIn("改动理由分布", md)
         self.assertIn("保真", md)
+
+
+class T9RunCase(unittest.TestCase):
+    """平台评测入口：不许把改写指令当文本塞进稿子，契约字段必须落位。"""
+
+    def test_instruction_never_substituted(self):
+        import auto_draft
+        src = "本文主要介绍了我们对 4 种策略进行了系统的分析。"
+        draft, done, adv = auto_draft.build_full(src)
+        for marker in ("改实义动词", "写具体结果", "量化或删", "（删"):
+            self.assertNotIn(marker, draft, f"指令「{marker}」被写进正文")
+        self.assertIn("4 种", draft, "数字丢了")
+        self.assertTrue(done)
+
+    def test_guard_falls_back_to_source(self):
+        import auto_draft
+        self.assertTrue(auto_draft.is_corrupted("这句改实义动词了"))
+        self.assertFalse(auto_draft.is_corrupted("这句是正常中文。"))
+
+    def test_drift_ignores_substring(self):
+        import run_case
+        self.assertEqual(run_case._drift("命名实体识别与命名实体识别"), [])
+        got = run_case._drift("模型鲁棒性重要，健壮性也重要。")
+        self.assertEqual(len(got), 1)
+        self.assertIn("鲁棒性", got[0]["variants"])
+
+    def test_contract_keys_all_present(self):
+        import run_case
+        contract = {"polished_text": "", "change_records": "", "status": ""}
+        canon = {"case_id": "c1", "polished_text": "x", "change_records": [{"a": 1}],
+                 "status": "ok", "terminology": [], "fidelity": {}, "issues_before": {},
+                 "summary": "s"}
+        out, unmapped = run_case._fill_contract(contract, canon)
+        self.assertEqual(unmapped, [])
+        for k in contract:
+            self.assertIsNotNone(out[k], k)
+
+    def test_missing_source_reports_failed(self):
+        import run_case
+        with tempfile.TemporaryDirectory() as d:
+            inp, out, wk = Path(d, "in"), Path(d, "out"), Path(d, "wk")
+            inp.mkdir()
+            (inp / "case.json").write_text('{"case_id":"c7"}', encoding="utf-8")
+            res = run_case.run(inp, out, wk)
+            self.assertEqual(res["status"], "failed")
+            self.assertEqual(res["case_id"], "c7")
+            self.assertTrue(res["uncertainty"])
 
 
 if __name__ == "__main__":
