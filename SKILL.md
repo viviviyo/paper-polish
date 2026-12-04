@@ -213,7 +213,7 @@ $ python scripts/verify.py tests/fixtures/draft_bad.md tests/fixtures/draft_tamp
 ## 自测
 
 ```bash
-python -m unittest discover -s tests -v                                                    # 30 项
+python -m unittest discover -s tests -v                                                    # 35 项
 python scripts/analyze.py tests/fixtures/draft_bad.md tests/fixtures/draft_polished.md   # 英文前后对比
 python scripts/verify.py  tests/fixtures/draft_bad.md tests/fixtures/draft_polished.md   # 应通过
 python scripts/verify.py  tests/fixtures/draft_bad.md tests/fixtures/draft_tampered.md   # 应失败（4 类事实错误）
